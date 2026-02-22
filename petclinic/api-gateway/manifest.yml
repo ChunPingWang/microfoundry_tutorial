@@ -1,0 +1,11 @@
+applications:
+  - name: api-gateway
+    memory: 768M
+    instances: 1
+    routes:
+      - route: api-gateway.cf-local.dev
+    env:
+      SERVER_PORT: "8080"
+      SPRING_PROFILES_ACTIVE: "default"
+      SPRING_CONFIG_IMPORT: "configserver:http://config-server.microfoundry.svc.cluster.local:80"
+      JAVA_TOOL_OPTIONS: "-Deureka.client.service-url.defaultZone=http://discovery-server.microfoundry.svc.cluster.local:80/eureka -Deureka.instance.hostname=api-gateway.microfoundry.svc.cluster.local -Deureka.instance.prefer-ip-address=false -Deureka.instance.non-secure-port=80"
