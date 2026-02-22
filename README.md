@@ -3,10 +3,11 @@
 > 從零開始，使用 MicroFoundry 的 `mf push` 指令，將 7 個 Spring Boot 微服務部署到本機 Kind Kubernetes 叢集。
 
 > [!IMPORTANT]
-> **部署完成後，必須設定 `/etc/hosts` 才能在瀏覽器中存取服務。**
-> 請務必完成 [4.5 設定本機 DNS](#45-設定本機-dnsetc/hosts) 步驟，否則瀏覽器會出現 `DNS_PROBE_FINISHED_NXDOMAIN` 錯誤。
+> **部署完成後，必須完成以下兩個步驟才能在瀏覽器中存取服務：**
+> 1. 設定 `/etc/hosts` — 請完成 [4.5 設定本機 DNS](#45-設定本機-dnsetc/hosts)，否則瀏覽器會出現 `DNS_PROBE_FINISHED_NXDOMAIN` 錯誤
+> 2. 設定 TLS 自簽憑證 — 請完成 [4.6 設定 TLS 自簽憑證](#46-設定-tls-自簽憑證解決-chrome-https-強制跳轉)，否則 Chrome 會出現 `ERR_CERT_AUTHORITY_INVALID` 錯誤（`.dev` 域名會被 Chrome 強制走 HTTPS）
 >
-> 快速設定（需要 sudo 密碼）：
+> 快速設定 `/etc/hosts`（需要 sudo 密碼）：
 > ```bash
 > echo '127.0.0.1 config-server.cf-local.dev discovery-server.cf-local.dev customers-service.cf-local.dev vets-service.cf-local.dev visits-service.cf-local.dev api-gateway.cf-local.dev admin-server.cf-local.dev' | sudo tee -a /etc/hosts
 > ```
@@ -105,13 +106,13 @@ MicroFoundry 會自動為你的應用程式建立：
 
 | 服務名稱 | 說明 | 對外網址 |
 |----------|------|---------|
-| **config-server** | Spring Cloud Config Server，集中式組態管理 | `http://config-server.cf-local.dev/` |
-| **discovery-server** | Eureka Server，服務註冊與發現 | `http://discovery-server.cf-local.dev/` |
-| **customers-service** | 顧客與寵物資料管理 | `http://customers-service.cf-local.dev/` |
-| **vets-service** | 獸醫師資料管理 | `http://vets-service.cf-local.dev/` |
-| **visits-service** | 看診紀錄管理 | `http://visits-service.cf-local.dev/` |
-| **api-gateway** | Spring Cloud Gateway，統一 API 入口 + Web UI | `http://api-gateway.cf-local.dev/` |
-| **admin-server** | Spring Boot Admin，服務監控面板 | `http://admin-server.cf-local.dev/` |
+| **config-server** | Spring Cloud Config Server，集中式組態管理 | `https://config-server.cf-local.dev/` |
+| **discovery-server** | Eureka Server，服務註冊與發現 | `https://discovery-server.cf-local.dev/` |
+| **customers-service** | 顧客與寵物資料管理 | `https://customers-service.cf-local.dev/` |
+| **vets-service** | 獸醫師資料管理 | `https://vets-service.cf-local.dev/` |
+| **visits-service** | 看診紀錄管理 | `https://visits-service.cf-local.dev/` |
+| **api-gateway** | Spring Cloud Gateway，統一 API 入口 + Web UI | `https://api-gateway.cf-local.dev/` |
+| **admin-server** | Spring Boot Admin，服務監控面板 | `https://admin-server.cf-local.dev/` |
 
 ### 服務啟動順序
 
@@ -338,6 +339,60 @@ ping -c 1 api-gateway.cf-local.dev | head -1
 ```
 
 > **提示**：教學完成後記得移除這些記錄。可以使用 `sudo vi /etc/hosts` 手動編輯。
+
+### 4.6 設定 TLS 自簽憑證（解決 Chrome HTTPS 強制跳轉）
+
+> [!WARNING]
+> `.dev` 是 Google 擁有的頂級域名，Chrome 瀏覽器會將所有 `.dev` 域名強制導向 HTTPS（HSTS Preload）。
+> 由於我們的 Ingress 預設只支援 HTTP，Chrome 會顯示 `ERR_CERT_AUTHORITY_INVALID` 錯誤。
+> 以下步驟會建立自簽憑證並設定到 Ingress，讓 HTTPS 也能正常存取。
+>
+> **替代方案**：使用 Firefox 瀏覽器可以直接透過 HTTP 存取，不受 HSTS Preload 限制。
+
+#### 步驟 1：產生萬用字元自簽憑證
+
+```bash
+openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
+  -keyout /tmp/cf-local-dev.key -out /tmp/cf-local-dev.crt \
+  -subj "/CN=*.cf-local.dev" \
+  -addext "subjectAltName=DNS:*.cf-local.dev,DNS:cf-local.dev"
+```
+
+#### 步驟 2：將憑證儲存為 Kubernetes Secret
+
+```bash
+kubectl create secret tls cf-local-dev-tls \
+  --cert=/tmp/cf-local-dev.crt --key=/tmp/cf-local-dev.key \
+  -n microfoundry
+```
+
+#### 步驟 3：為所有 Ingress 加上 TLS 設定
+
+```bash
+for svc in api-gateway discovery-server admin-server config-server \
+           customers-service vets-service visits-service; do
+  kubectl patch ingress "$svc" -n microfoundry --type merge -p "{
+    \"spec\": {
+      \"tls\": [{
+        \"hosts\": [\"${svc}.cf-local.dev\"],
+        \"secretName\": \"cf-local-dev-tls\"
+      }]
+    }
+  }"
+done
+```
+
+#### 步驟 4：驗證 HTTPS 可用
+
+```bash
+# -k 參數忽略自簽憑證驗證
+curl -sk https://api-gateway.cf-local.dev/
+```
+
+在 Chrome 瀏覽器開啟 `https://api-gateway.cf-local.dev/` 時，會出現「你的連線不是私人連線」的警告頁面。
+點選 **進階** → **繼續前往 api-gateway.cf-local.dev（不安全）** 即可正常存取。
+
+> **提示**：每個 `*.cf-local.dev` 子網域第一次存取時都需要點選一次「繼續前往」，之後瀏覽器會記住你的選擇。
 
 ---
 
@@ -866,11 +921,13 @@ kubectl get ingress -n microfoundry
 
 #### PetClinic Web UI
 
-在瀏覽器中開啟：
+在瀏覽器中開啟（若已完成 [4.6 TLS 設定](#46-設定-tls-自簽憑證解決-chrome-https-強制跳轉)，使用 HTTPS）：
 
 ```
-http://api-gateway.cf-local.dev/
+https://api-gateway.cf-local.dev/
 ```
+
+> 首次存取時 Chrome 會顯示憑證警告，點選「進階」→「繼續前往」即可。
 
 你應該會看到 PetClinic 的首頁，包含導覽列和歡迎頁面。
 
@@ -895,7 +952,7 @@ curl -s http://api-gateway.cf-local.dev/api/vet/vets | python3 -m json.tool
 在瀏覽器中開啟：
 
 ```
-http://discovery-server.cf-local.dev/
+https://discovery-server.cf-local.dev/
 ```
 
 你應該會看到 Eureka Dashboard，並在 "Instances currently registered with Eureka" 區域看到以下 5 個服務：
@@ -915,7 +972,7 @@ http://discovery-server.cf-local.dev/
 在瀏覽器中開啟：
 
 ```
-http://admin-server.cf-local.dev/
+https://admin-server.cf-local.dev/
 ```
 
 Spring Boot Admin 面板會顯示所有已註冊服務的健康狀態、環境變數、JVM 指標等資訊。
@@ -1037,7 +1094,19 @@ kubectl annotate ingress <服務名稱> -n microfoundry \
   nginx.ingress.kubernetes.io/rewrite-target-
 ```
 
-### 8.5 無法解析域名 *.cf-local.dev
+### 8.5 Chrome 顯示 ERR_CERT_AUTHORITY_INVALID
+
+**症狀**：Chrome 瀏覽器顯示「你的連線不是私人連線」，錯誤碼 `NET::ERR_CERT_AUTHORITY_INVALID`。
+
+**原因**：`.dev` 是 Google 擁有的頂級域名，Chrome 會強制所有 `.dev` 域名使用 HTTPS（HSTS Preload）。若 Ingress 沒有設定 TLS 憑證，Chrome 就無法建立安全連線。
+
+**解決方法**：
+
+1. **建議**：按照 [4.6 節](#46-設定-tls-自簽憑證解決-chrome-https-強制跳轉) 的步驟設定自簽憑證
+2. **替代方案**：使用 Firefox 瀏覽器（不受 HSTS Preload 限制，可直接用 HTTP 存取）
+3. **臨時方案**：在 Chrome 的憑證警告頁面，直接輸入 `thisisunsafe`（不需要點任何地方，直接打字）即可跳過
+
+### 8.6 無法解析域名 *.cf-local.dev
 
 **症狀**：`curl: (6) Could not resolve host: api-gateway.cf-local.dev`
 
@@ -1045,7 +1114,7 @@ kubectl annotate ingress <服務名稱> -n microfoundry \
 
 **解決方法**：回到 [4.5 節](#45-設定本機-dnsetc/hosts) 設定 `/etc/hosts`。
 
-### 8.6 docker build 成功但 mf push 找不到映像檔
+### 8.7 docker build 成功但 mf push 找不到映像檔
 
 **症狀**：`mf push` 執行後 Pod 顯示 `ImagePullBackOff` 或 `ErrImageNeverPull`。
 
@@ -1061,7 +1130,7 @@ docker exec mf-petclinic-control-plane crictl images | grep <服務名稱>
 kind load docker-image microfoundry/<服務名稱>:latest --name mf-petclinic
 ```
 
-### 8.7 查看服務日誌
+### 8.8 查看服務日誌
 
 排查問題時，檢視 Pod 日誌是最有效的方式：
 
