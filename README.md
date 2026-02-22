@@ -2,6 +2,15 @@
 
 > 從零開始，使用 MicroFoundry 的 `mf push` 指令，將 7 個 Spring Boot 微服務部署到本機 Kind Kubernetes 叢集。
 
+> [!IMPORTANT]
+> **部署完成後，必須設定 `/etc/hosts` 才能在瀏覽器中存取服務。**
+> 請務必完成 [4.5 設定本機 DNS](#45-設定本機-dnsetc/hosts) 步驟，否則瀏覽器會出現 `DNS_PROBE_FINISHED_NXDOMAIN` 錯誤。
+>
+> 快速設定（需要 sudo 密碼）：
+> ```bash
+> echo '127.0.0.1 config-server.cf-local.dev discovery-server.cf-local.dev customers-service.cf-local.dev vets-service.cf-local.dev visits-service.cf-local.dev api-gateway.cf-local.dev admin-server.cf-local.dev' | sudo tee -a /etc/hosts
+> ```
+
 ---
 
 ## 目錄
@@ -293,7 +302,19 @@ mf target
 
 ### 4.5 設定本機 DNS（/etc/hosts）
 
-由於我們使用 `*.cf-local.dev` 作為域名，需要在 `/etc/hosts` 中加入對應的記錄，讓瀏覽器能解析這些域名到本機的 Kind 叢集：
+> [!CAUTION]
+> **此步驟為必要步驟！** 若未設定 `/etc/hosts`，瀏覽器將無法解析 `*.cf-local.dev` 網域，
+> 會出現 `DNS_PROBE_FINISHED_NXDOMAIN` 錯誤而無法存取任何服務。
+
+由於我們使用 `*.cf-local.dev` 作為域名，需要在 `/etc/hosts` 中加入對應的記錄，讓瀏覽器能解析這些域名到本機的 Kind 叢集。
+
+**方法一**（單行指令）：
+
+```bash
+echo '127.0.0.1 config-server.cf-local.dev discovery-server.cf-local.dev customers-service.cf-local.dev vets-service.cf-local.dev visits-service.cf-local.dev api-gateway.cf-local.dev admin-server.cf-local.dev' | sudo tee -a /etc/hosts
+```
+
+**方法二**（多行格式，較易閱讀）：
 
 ```bash
 sudo tee -a /etc/hosts << 'EOF'
@@ -307,6 +328,13 @@ sudo tee -a /etc/hosts << 'EOF'
 127.0.0.1 api-gateway.cf-local.dev
 127.0.0.1 admin-server.cf-local.dev
 EOF
+```
+
+設定完成後，驗證 DNS 是否生效：
+
+```bash
+# 應該回傳 127.0.0.1
+ping -c 1 api-gateway.cf-local.dev | head -1
 ```
 
 > **提示**：教學完成後記得移除這些記錄。可以使用 `sudo vi /etc/hosts` 手動編輯。
