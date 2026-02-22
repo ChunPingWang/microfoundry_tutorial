@@ -5,7 +5,7 @@
 > [!IMPORTANT]
 > **部署完成後，必須完成以下兩個步驟才能在瀏覽器中存取服務：**
 > 1. 設定 `/etc/hosts` — 請完成 [4.5 設定本機 DNS](#45-設定本機-dnsetc/hosts)，否則瀏覽器會出現 `DNS_PROBE_FINISHED_NXDOMAIN` 錯誤
-> 2. 設定 TLS 自簽憑證 — 請完成 [4.6 設定 TLS 自簽憑證](#46-設定-tls-自簽憑證解決-chrome-https-強制跳轉)，否則 Chrome 會出現 `ERR_CERT_AUTHORITY_INVALID` 錯誤（`.dev` 域名會被 Chrome 強制走 HTTPS）
+> 2. 設定 TLS 憑證 — 請完成 [4.6 設定 TLS 憑證](#46-設定-tls-憑證解決-chrome-https-強制跳轉)，否則 Chrome 會出現 `ERR_CERT_AUTHORITY_INVALID` 錯誤（`.dev` 域名會被 Chrome 強制走 HTTPS）
 >
 > 快速設定 `/etc/hosts`（需要 sudo 密碼）：
 > ```bash
@@ -340,25 +340,46 @@ ping -c 1 api-gateway.cf-local.dev | head -1
 
 > **提示**：教學完成後記得移除這些記錄。可以使用 `sudo vi /etc/hosts` 手動編輯。
 
-### 4.6 設定 TLS 自簽憑證（解決 Chrome HTTPS 強制跳轉）
+### 4.6 設定 TLS 憑證（解決 Chrome HTTPS 強制跳轉）
 
 > [!WARNING]
 > `.dev` 是 Google 擁有的頂級域名，Chrome 瀏覽器會將所有 `.dev` 域名強制導向 HTTPS（HSTS Preload）。
-> 由於我們的 Ingress 預設只支援 HTTP，Chrome 會顯示 `ERR_CERT_AUTHORITY_INVALID` 錯誤。
-> 以下步驟會建立自簽憑證並設定到 Ingress，讓 HTTPS 也能正常存取。
+> 由於我們的 Ingress 預設只支援 HTTP，Chrome 會顯示 `ERR_CERT_AUTHORITY_INVALID` 錯誤而**完全無法存取**。
+> 以下步驟使用 [mkcert](https://github.com/FiloSoFic/mkcert) 建立本機信任的憑證，讓 Chrome 可以正常透過 HTTPS 存取。
 >
 > **替代方案**：使用 Firefox 瀏覽器可以直接透過 HTTP 存取，不受 HSTS Preload 限制。
 
-#### 步驟 1：產生萬用字元自簽憑證
+#### 步驟 1：安裝 mkcert 及相依套件
+
+`mkcert` 是一個零設定的本機 CA 工具，產生的憑證會被系統和瀏覽器自動信任（不會出現憑證警告）。
 
 ```bash
-openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
-  -keyout /tmp/cf-local-dev.key -out /tmp/cf-local-dev.crt \
-  -subj "/CN=*.cf-local.dev" \
-  -addext "subjectAltName=DNS:*.cf-local.dev,DNS:cf-local.dev"
+# 安裝 libnss3-tools（讓 mkcert 能將 CA 加入 Chrome 的信任清單）
+sudo apt-get install -y libnss3-tools
+
+# 下載 mkcert
+curl -sL 'https://dl.filippo.io/mkcert/latest?for=linux/amd64' -o /tmp/mkcert
+chmod +x /tmp/mkcert
 ```
 
-#### 步驟 2：將憑證儲存為 Kubernetes Secret
+> **macOS 使用者**：可以用 `brew install mkcert` 安裝。
+
+#### 步驟 2：安裝本機 CA 到系統信任清單
+
+```bash
+/tmp/mkcert -install
+```
+
+你應該會看到 `The local CA is now installed in the system trust store!` 的訊息。
+
+#### 步驟 3：產生萬用字元憑證
+
+```bash
+/tmp/mkcert -key-file /tmp/cf-local-dev.key -cert-file /tmp/cf-local-dev.crt \
+  "*.cf-local.dev" cf-local.dev
+```
+
+#### 步驟 4：將憑證儲存為 Kubernetes Secret
 
 ```bash
 kubectl create secret tls cf-local-dev-tls \
@@ -366,7 +387,7 @@ kubectl create secret tls cf-local-dev-tls \
   -n microfoundry
 ```
 
-#### 步驟 3：為所有 Ingress 加上 TLS 設定
+#### 步驟 5：為所有 Ingress 加上 TLS 設定
 
 ```bash
 for svc in api-gateway discovery-server admin-server config-server \
@@ -382,17 +403,16 @@ for svc in api-gateway discovery-server admin-server config-server \
 done
 ```
 
-#### 步驟 4：驗證 HTTPS 可用
+#### 步驟 6：驗證 HTTPS 可用
 
 ```bash
-# -k 參數忽略自簽憑證驗證
-curl -sk https://api-gateway.cf-local.dev/
+# 不需要 -k 參數，因為系統已信任 mkcert 的 CA
+curl -s https://api-gateway.cf-local.dev/
 ```
 
-在 Chrome 瀏覽器開啟 `https://api-gateway.cf-local.dev/` 時，會出現「你的連線不是私人連線」的警告頁面。
-點選 **進階** → **繼續前往 api-gateway.cf-local.dev（不安全）** 即可正常存取。
+在 Chrome 瀏覽器開啟 `https://api-gateway.cf-local.dev/`，應該可以**直接存取**，不會出現任何憑證警告。
 
-> **提示**：每個 `*.cf-local.dev` 子網域第一次存取時都需要點選一次「繼續前往」，之後瀏覽器會記住你的選擇。
+> **提示**：如果 Chrome 仍顯示錯誤，嘗試清除瀏覽資料（`Ctrl+Shift+Delete`）或使用無痕模式開啟。
 
 ---
 
@@ -921,7 +941,7 @@ kubectl get ingress -n microfoundry
 
 #### PetClinic Web UI
 
-在瀏覽器中開啟（若已完成 [4.6 TLS 設定](#46-設定-tls-自簽憑證解決-chrome-https-強制跳轉)，使用 HTTPS）：
+在瀏覽器中開啟（完成 [4.6 TLS 設定](#46-設定-tls-憑證解決-chrome-https-強制跳轉) 後，使用 HTTPS）：
 
 ```
 https://api-gateway.cf-local.dev/
@@ -1094,17 +1114,16 @@ kubectl annotate ingress <服務名稱> -n microfoundry \
   nginx.ingress.kubernetes.io/rewrite-target-
 ```
 
-### 8.5 Chrome 顯示 ERR_CERT_AUTHORITY_INVALID
+### 8.5 Chrome 顯示 ERR_CERT_AUTHORITY_INVALID 或 HSTS 錯誤
 
-**症狀**：Chrome 瀏覽器顯示「你的連線不是私人連線」，錯誤碼 `NET::ERR_CERT_AUTHORITY_INVALID`。
+**症狀**：Chrome 瀏覽器顯示「你的連線不是私人連線」，錯誤碼 `NET::ERR_CERT_AUTHORITY_INVALID`，或顯示「目前無法造訪...因為這個網站使用 HSTS」。
 
-**原因**：`.dev` 是 Google 擁有的頂級域名，Chrome 會強制所有 `.dev` 域名使用 HTTPS（HSTS Preload）。若 Ingress 沒有設定 TLS 憑證，Chrome 就無法建立安全連線。
+**原因**：`.dev` 是 Google 擁有的頂級域名，Chrome 會強制所有 `.dev` 域名使用 HTTPS（HSTS Preload）。若 Ingress 沒有設定受信任的 TLS 憑證，Chrome 會完全拒絕連線（HSTS 模式下連「繼續前往」的選項都不會出現）。
 
 **解決方法**：
 
-1. **建議**：按照 [4.6 節](#46-設定-tls-自簽憑證解決-chrome-https-強制跳轉) 的步驟設定自簽憑證
+1. **建議**：按照 [4.6 節](#46-設定-tls-憑證解決-chrome-https-強制跳轉) 使用 `mkcert` 建立本機信任的憑證（Chrome 不會出現任何警告）
 2. **替代方案**：使用 Firefox 瀏覽器（不受 HSTS Preload 限制，可直接用 HTTP 存取）
-3. **臨時方案**：在 Chrome 的憑證警告頁面，直接輸入 `thisisunsafe`（不需要點任何地方，直接打字）即可跳過
 
 ### 8.6 無法解析域名 *.cf-local.dev
 
